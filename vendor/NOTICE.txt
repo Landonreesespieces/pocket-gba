@@ -1,0 +1,3 @@
+mGBA (https://mgba.io), WebAssembly build @thenick775/mgba-wasm 2.7.1, unmodified.
+License: Mozilla Public License 2.0 - https://mozilla.org/MPL/2.0/
+Source: https://github.com/thenick775/mgba/tree/feature/wasm
