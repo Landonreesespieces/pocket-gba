@@ -1,5 +1,6 @@
 import { GameMemory } from './memory.js';
 import * as C from './cheats.js';
+import { applyPatch, findPatches } from './patch.js';
 const $ = s => document.querySelector(s), SLOTS = [1, 2, 3, 4, 5];
 let emu, mem, game = null, open = false, active = new Map(), codes = [];
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -12,7 +13,7 @@ const twice = (b, ask, f) => { const label = b.textContent; let armed; b.onclick
 const P = () => emu.filePaths(), exists = p => emu.FS.analyzePath(p).exists;
 const statePath = s => `${P().saveStatePath}/${game.stem}.ss${s}`;
 const savPath = () => `${P().savePath}/${game.stem}.sav`;
-const store = { get: (k, d) => { try { return JSON.parse(localStorage[k]) ?? d; } catch { return d; } }, set: (k, v) => { localStorage[k] = JSON.stringify(v); } };
+const store = { del: k => localStorage.removeItem(k), get: (k, d) => { try { return JSON.parse(localStorage[k]) ?? d; } catch { return d; } }, set: (k, v) => { localStorage[k] = JSON.stringify(v); } };
 let syncT, syncing = Promise.resolve();
 const sync = () => (syncing = syncing.catch(() => {}).then(() => emu.FSSync()));
 const syncSoon = () => { clearTimeout(syncT); syncT = setTimeout(() => sync().catch(e => toast('Could not store your save: ' + e.message)), 600); };
@@ -37,13 +38,53 @@ async function boot() {
   $('#add').disabled = false; listGames();
 }
 function listGames() {
+  closeMod();
   const roms = emu.listRoms().filter(n => /\.gba$/i.test(n));
   $('#status').textContent = roms.length ? 'Pick up where you left off:' : 'Add a .gba game file from this device to begin.';
   $('#games').replaceChildren(...roms.map(n => {
-    const play = el('button', { className: 'grow', textContent: n.replace(/\.gba$/i, '') }); play.onclick = guard(() => start(n));
-    const del = twice(el('button', { textContent: 'Remove' }), 'Tap again', async () => { emu.FS.unlink(`${P().gamePath}/${n}`); await sync(); listGames(); toast('Game removed. Its saves were kept.'); });
+    const play = el('button', { className: 'grow', textContent: n.replace(/\.gba$/i, '') }); if (modOf(n)) play.append(el('small', { textContent: `Mod of ${modOf(n).base.replace(/\.gba$/i, '')}` })); play.onclick = guard(() => start(n));
+    const del = twice(el('button', { textContent: 'Remove' }), 'Tap again', async () => { emu.FS.unlink(`${P().gamePath}/${n}`); store.del('mod:' + n); await sync(); listGames(); toast('Game removed. Its saves were kept.'); });
     return el('div', { className: 'row' }, play, del);
   }));
+}
+/* ---------- mods: each one is its own game with its own saves ---------- */
+const modOf = n => store.get('mod:' + n, null);
+const cleanName = s => s.replace(/[^\w ()\-.]/g, '_').trim();
+const modFile = el('input', { type: 'file', hidden: true, id: 'modFile' }), modBox = el('div', { hidden: true, id: 'modBox' }), addMod = el('button', { textContent: 'Add a mod', id: 'addMod', hidden: true });
+$('#add').after(addMod, modBox, modFile);
+let picks = [];
+const closeMod = () => { modBox.hidden = true; addMod.hidden = !originals().length; modBox.replaceChildren(); picks = []; };
+const originals = () => emu.listRoms().filter(n => /\.gba$/i.test(n) && !modOf(n));
+addMod.onclick = () => modFile.click();
+modFile.onchange = guard(async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  if (/\.gba$/i.test(f.name)) throw Error("That's a full game, not a mod file. Use Add a game instead");
+  if (f.size > 67108864) throw Error('That file is too big to be a mod');
+  picks = findPatches(f.name, new Uint8Array(await f.arrayBuffer())); drawMod();
+});
+function drawMod() {
+  const opt = (v, t) => el('option', { value: v, textContent: t }), stem = n => n.replace(/\.[^.]+$/, '');
+  const base = el('select', { id: 'modBase' }, ...originals().map(n => opt(n, stem(n)))), which = el('select', { id: 'modPick' }, ...picks.map((p, i) => opt(i, p.name)));
+  const name = el('input', { type: 'text', id: 'modName', maxLength: 60, value: cleanName(stem(picks[0].name)) }), go = el('button', { className: 'primary grow', id: 'modGo', textContent: 'Create' }), no = el('button', { textContent: 'Cancel' });
+  which.onchange = () => { name.value = cleanName(stem(picks[which.value].name)); ready(); };
+  no.onclick = closeMod;
+  const make = async () => {
+    const title = cleanName(name.value).replace(/\.gba$/i, ''), file = title + '.gba', path = `${P().gamePath}/${file}`;
+    if (!/\w/.test(title)) throw Error('Give the mod a name');
+    if (exists(path) && !modOf(file)) throw Error('You already have a game with that name. Pick another');
+    const pick = picks[which.value], from = base.value, res = applyPatch(emu.FS.readFile(`${P().gamePath}/${from}`), await pick.read());
+    const auto = `${P().autosave}/${title}_auto.ss`, replaced = exists(path);
+    if (replaced && exists(auto)) emu.FS.unlink(auto); // a resume point from the old version could crash the new one
+    emu.FS.writeFile(path, res.rom); store.set('mod:' + file, { base: from, patch: pick.name, checked: res.checked });
+    try { await sync(); } catch (err) { if (!replaced) { emu.FS.unlink(path); store.del('mod:' + file); } throw Error('Not enough room to store that mod: ' + err.message); }
+    closeMod(); listGames(); toast(res.checked ? `${title} is ready` : `${title} added. This mod type can't check your copy, so test it before you get far`);
+  };
+  // Same name as an existing mod means updating it: ask twice, keep its saves.
+  const ready = () => { const f = cleanName(name.value).replace(/\.gba$/i, '') + '.gba'; go.textContent = modOf(f) ? 'Update mod' : 'Create'; go.classList.remove('warn'); modOf(f) ? twice(go, 'Replace it? Saves are kept', make) : go.onclick = guard(make); };
+  name.oninput = ready; ready();
+  modBox.replaceChildren(el('h2', { textContent: 'Add a mod' }), el('label', {}, el('small', { textContent: 'Original game' }), base), ...(picks.length > 1 ? [el('label', {}, el('small', { textContent: 'Mod file' }), which)] : []), el('label', {}, el('small', { textContent: 'Name' }), name),
+    el('p', { className: 'note', textContent: 'Your original game stays as it is.' }), el('div', { className: 'row' }, go, no));
+  addMod.hidden = true; modBox.hidden = false;
 }
 $('#add').onclick = () => $('#romFile').click();
 $('#romFile').onchange = guard(async e => {
@@ -52,6 +93,7 @@ $('#romFile').onchange = guard(async e => {
   const b = new Uint8Array(await f.arrayBuffer());
   if (b.length < 0xc0 || b.length > 33554432 || b[0xb2] !== 0x96) throw Error("That doesn't look like a Game Boy Advance game");
   const name = f.name.replace(/\.gba$/i, '').replace(/[^\w ()\-]/g, '_') + '.gba';
+  if (modOf(name)) throw Error('You already have a mod with that name. Rename the file first');
   emu.FS.writeFile(`${P().gamePath}/${name}`, b); await sync();
   navigator.storage?.persist?.(); listGames(); await start(name);
 });
@@ -131,11 +173,13 @@ const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 function makeBackup() {
   const rd = p => exists(p) ? b64(emu.FS.readFile(p)) : null, states = {};
   for (const s of SLOTS) { const d = rd(statePath(s)); if (d) states[s] = d; }
-  return { format: 'pocket-gba-backup', version: 1, game: game.name, code: game.code, title: game.title, date: new Date().toISOString(), sav: rd(savPath()), states };
+  return { format: 'pocket-gba-backup', version: 1, mod: modOf(game.name) ? game.stem : null, game: game.name, code: game.code, title: game.title, date: new Date().toISOString(), sav: rd(savPath()), states };
 }
 async function restoreBackup(b) {
   if (b?.format !== 'pocket-gba-backup' || b.version !== 1) throw Error("That isn't a backup from this app");
   if (b.code !== game.code || b.title !== game.title) throw Error(`That backup is for a different game (${b.title})`);
+  const mine = modOf(game.name) ? game.stem : null;
+  if ((b.mod ?? null) !== mine) throw Error(`That backup is for ${b.mod ? 'the mod ' + b.mod : 'the original game'}, not ${game.stem}`);
   const sav = b.sav && unb64(b.sav), states = Object.entries(b.states || {}).filter(([s]) => SLOTS.includes(+s)).map(([s, d]) => [s, unb64(d)]);
   const { name } = game; mem.forget(); emu.quitGame(); await settle();
   if (sav) emu.FS.writeFile(savPath(), sav);
@@ -163,8 +207,8 @@ function resetToggles() { for (const t of C.TOGGLES) if (active.has(t.id)) activ
 setInterval(() => { if (!game || open || !mem?.ready || !(active.size || codes.length)) return;
   try { for (const c of codes) C.wN(mem, c.a, c.v, c.n); if (active.size && C.validate(mem)) for (const f of active.values()) f(mem); } catch (e) { console.error(e); } }, 50);
 function drawCheats() {
-  const fe = game.code === C.FE7.code, box = $('#tab-cheats'), key = 'codes:' + game.code, kids = [];
-  kids.push(el('h2', { textContent: 'Fire Emblem cheats' }), el('p', { className: 'banner', textContent: !fe ? 'These switch on when you play Fire Emblem (US).' : 'Not tested on the real game yet. Save to a slot before using these.' }));
+  const fe = game.code === C.FE7.code, box = $('#tab-cheats'), mod = modOf(game.name), key = 'codes:' + (mod ? game.stem : game.code), kids = [];
+  kids.push(el('h2', { textContent: 'Fire Emblem cheats' }), el('p', { className: 'banner', textContent: !fe ? 'These switch on when you play Fire Emblem (US).' : mod ? 'This is a mod, so these may not work or could cause glitches. Save to a slot first.' : 'Not tested on the real game yet. Save to a slot before using these.' }));
   for (const t of C.TOGGLES) { const i = el('input', { type: 'checkbox', disabled: !fe, checked: active.has(t.id) });
     i.onchange = guard(() => { if (!i.checked) return void active.delete(t.id); try { needFE(); active.set(t.id, t.make()); } catch (e) { i.checked = false; throw e; } });
     kids.push(el('label', { className: 'sw' + (fe ? '' : ' off') }, el('span', {}, t.name, el('small', { textContent: t.note })), i)); }
