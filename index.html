@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><title>Pocket GBA</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#14161f">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head><body>
+<main id="player">
+  <div id="screen"><canvas id="canvas" width="240" height="160"></canvas></div>
+  <div id="pad" aria-label="Game controls">
+    <div class="btn shoulder" id="bL" data-k="L">L</div>
+    <div class="btn shoulder" id="bR" data-k="R">R</div>
+    <div id="dpad"><i data-d="Up"></i><i data-d="Left"></i><i data-d="Right"></i><i data-d="Down"></i></div>
+    <div class="btn round" id="bB" data-k="B">B</div>
+    <div class="btn round" id="bA" data-k="A">A</div>
+    <div class="btn pill" id="bSelect" data-k="Select">Select</div>
+    <div class="btn pill" id="bStart" data-k="Start">Start</div>
+  </div>
+  <button id="fast" aria-pressed="false">Speed 1×</button>
+  <button id="menuBtn">Menu</button>
+</main>
+<section id="home">
+  <h1>Pocket GBA</h1><p id="status">Starting the emulator…</p>
+  <div id="games"></div>
+  <button id="add" class="primary" disabled>Add a game</button>
+  <p class="note">Games stay on this device. Nothing is uploaded.</p>
+</section>
+<div id="shade" hidden></div>
+<aside id="drawer" hidden aria-label="Menu">
+  <nav><button data-tab="states" class="on">Saves</button><button data-tab="cheats">Cheats</button><button data-tab="more">More</button><button id="close">Resume</button></nav>
+  <div id="tab-states" class="tab"></div><div id="tab-cheats" class="tab" hidden></div><div id="tab-more" class="tab" hidden></div>
+</aside>
+<div id="toast" role="status"></div>
+<input type="file" id="romFile" hidden><input type="file" id="backupFile" hidden>
+<script type="module" src="app.js"></script>
+</body></html>
